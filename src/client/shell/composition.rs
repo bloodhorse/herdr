@@ -19,6 +19,31 @@ fn restore_mode_bar(
     }
 }
 
+fn prefix_tab_bar_overlay_area(
+    config: &ClientShellConfig,
+    layout: &ClientShellLayout,
+    mode: ClientShellMode,
+    tab_count: usize,
+) -> Option<Rect> {
+    if config.tab_bar_visibility != TabBarVisibilityConfig::Prefix
+        || !matches!(mode, ClientShellMode::Prefix | ClientShellMode::Navigate)
+        || !layout.mobile_header.is_empty()
+        || !layout.tab_bar.is_empty()
+        || (config.hide_tab_bar_when_single_tab && tab_count == 1)
+    {
+        return None;
+    }
+    let surface = layout.pane_surface;
+    if surface.height < 2 || surface.width == 0 {
+        return None;
+    }
+    let y = match config.tab_bar_position {
+        TabBarPositionConfig::Top => surface.y,
+        TabBarPositionConfig::Bottom => surface.y + surface.height - 2,
+    };
+    Some(Rect::new(surface.x, y, surface.width, 1))
+}
+
 impl ClientShellState {
     fn compose_unavailable(&mut self, cols: u16, rows: u16) -> FrameData {
         let layout = self.layout(cols, rows);
@@ -338,13 +363,40 @@ impl ClientShellState {
             self.hits.tab_scroll_left = Rect::default();
             self.hits.tab_scroll_right = Rect::default();
         }
+        let tab_overlay = if mode_bar.is_some() && self.overlay.is_none() {
+            prefix_tab_bar_overlay_area(
+                &self.config,
+                &layout,
+                self.mode,
+                self.focused_tab_count(),
+            )
+        } else {
+            None
+        };
+        if let Some(area) = tab_overlay {
+            render::render_tab_bar(
+                &mut buffer,
+                area,
+                snapshot,
+                &self.config,
+                &mut self.tab_scroll,
+                &mut self.reveal_focused_tab,
+                None,
+                &mut self.hits,
+            );
+        }
         let mut frame = FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[]);
         let mode_bar_cells = mode_bar.map(|bar| {
             let start = usize::from(bar.y) * usize::from(frame.width) + usize::from(bar.x);
             frame.cells[start..start + usize::from(bar.width)].to_vec()
         });
+        let tab_overlay_cells = tab_overlay.map(|bar| {
+            let start = usize::from(bar.y) * usize::from(frame.width) + usize::from(bar.x);
+            frame.cells[start..start + usize::from(bar.width)].to_vec()
+        });
         blit_pane_surface(&mut frame, &surface.frame, layout.pane_surface);
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
+        restore_mode_bar(&mut frame, tab_overlay, tab_overlay_cells.as_deref());
         let mut occlusion = crate::kitty_graphics::surface::Occlusion::default();
         let has_selection = self
             .selection
@@ -451,6 +503,7 @@ impl ClientShellState {
             }
         }
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
+        restore_mode_bar(&mut frame, tab_overlay, tab_overlay_cells.as_deref());
         self.hits.notification_toast = Rect::default();
         let has_config_diagnostic = self.config_diagnostic.is_some();
         let active_lifecycle = self
@@ -639,6 +692,7 @@ impl ClientShellState {
             self.hits.popup = None;
         }
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
+        restore_mode_bar(&mut frame, tab_overlay, tab_overlay_cells.as_deref());
         if let Some(bar) = mode_bar {
             occlusion.cover(bar);
         }
